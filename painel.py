@@ -11,7 +11,7 @@ import odds_api
 import revisao
 from coletar import LIGAS_ESPN, agora, proximos
 from fonte import PASTA
-from modelo import (CALIB, DERIVADOS, abrir, final, gols_do_mercado, ler_props, mapear_times, mercados_fut, percorrer_fut,
+from modelo import (CALIB, DERIVADOS, abrir, final, gols_do_mercado, ler_props, placares, mapear_times, mercados_fut, percorrer_fut,
                     percorrer_nba, sem_margem, valor)
 
 NOMES = {"pts": "pontos", "reb": "rebotes", "ast": "assistências", "tres": "cestas de 3", "stl": "roubos",
@@ -161,7 +161,7 @@ def jogo_nba(db, e, calib, j):
         u = db.execute("SELECT * FROM jogos WHERE liga='nba' AND pc IS NOT NULL AND fase!='preseason' AND (casa_id=? OR fora_id=?)"
                        " ORDER BY data_utc DESC LIMIT 10", (t, t)).fetchall()
         f = [(x["pc"], x["pf"]) if x["casa_id"] == t else (x["pf"], x["pc"]) for x in u]
-        forma[t] = {"v": sum(a > b for a, b in f), "n": len(f), "fez": sum(a for a, _ in f) / len(f),
+        forma[t] = {"jogos": f, "v": sum(a > b for a, b in f), "n": len(f), "fez": sum(a for a, _ in f) / len(f),
                     "levou": sum(b for _, b in f) / len(f),
                     "ontem": (datetime.fromisoformat(j["data_utc"]) - datetime.fromisoformat(u[0]["data_utc"])) < timedelta(hours=34)}
     total = odds_total(db, j["id"])
@@ -202,9 +202,13 @@ def jogo_nba(db, e, calib, j):
     if not props:
         tx.append("As casas ainda não abriram as linhas por jogador deste jogo; elas costumam sair na véspera.")
     mais, menos = mais_e_menos(sel)
+    favo = [round(s["p"], 3) for s in sel if s["ref"]["e"] == "vence"]
     mov = [f"{d['nome']}: linha de pontos foi de {br(d['linha_ab'])} para {br(d['linha'])}"
            for d in tabela if d["linha_ab"] is not None and d["linha"] != d["linha_ab"]]
-    return dict(mais=mais, menos=menos, todas=sel, jogadores=tabela, linhas=sorted(linhas, key=lambda d: -d["p"]), desfalques=desf[:10], analise=tx,
+    return dict(tres=[favo[0], 0, favo[1]] if favo else None, total=round(total["linha"], 1) if total else None, ritmo=round(soma),
+                forma=["".join("V" if a > b else "D" for a, b in forma[t]["jogos"][:6]) for t in (c, f)],
+                medias=[[round(forma[t]["fez"], 1), round(forma[t]["levou"], 1)] for t in (c, f)],
+                mais=mais, menos=menos, todas=sel, jogadores=tabela, linhas=sorted(linhas, key=lambda d: -d["p"]), desfalques=desf[:10], analise=tx,
                 mercado=mercado_jogo(db, j) + mov[:8])
 
 
@@ -279,6 +283,26 @@ def forma_fut(db, t, n=6):
     return {"n": len(g), "seq": "".join("V" if a > b else "E" if a == b else "D" for a, b in g),
             "fez": sum(a for a, _ in g) / max(len(g), 1), "levou": sum(b for _, b in g) / max(len(g), 1),
             "mais25": sum(a + b > 2 for a, b in g), "ambos": sum(a > 0 and b > 0 for a, b in g)}
+
+
+def jogo_antigo(x, t):
+    """Um jogo passado visto pelo time t: data, liga, adversário, em casa?, gols feitos e sofridos."""
+    em_casa = x["casa_id"] == t
+    adv = "fora" if em_casa else "casa"
+    g = (x["pc"], x["pf"]) if em_casa else (x["pf"], x["pc"])
+    return {"d": x["data_utc"][:10], "lc": x["liga"], "adv": x[adv], "tm": (x["liga"], x[adv + "_id"]), "c": int(em_casa), "g": g}
+
+
+def ultimos(db, j, n=5):
+    """Últimos jogos de cada time e o confronto direto, para a página do jogo."""
+    nba = "liga='nba' AND fase!='preseason'" if j["liga"] == "nba" else "liga!='nba'"
+    c, f = j["casa_id"], j["fora_id"]
+    ult = [[jogo_antigo(x, t) for x in db.execute(f"SELECT * FROM jogos WHERE {nba} AND pc IS NOT NULL AND (casa_id=? OR fora_id=?)"
+                                                  " ORDER BY data_utc DESC LIMIT ?", (t, t, n))] for t in (c, f)]
+    h2h = [{"d": x["data_utc"][:10], "casa": x["casa"], "fora": x["fora"], "g": (x["pc"], x["pf"])} for x in db.execute(
+        f"SELECT * FROM jogos WHERE {nba} AND pc IS NOT NULL AND ((casa_id=? AND fora_id=?) OR (casa_id=? AND fora_id=?))"
+        " ORDER BY data_utc DESC LIMIT 5", (c, f, f, c))]
+    return ult, h2h
 
 
 def contar(seq):
@@ -421,8 +445,11 @@ def jogo_fut(db, e, calib, j, fd_fut):
     if j["liga"] in ("por.taca.portugal", "usa.open") or (j["liga"] == "usa.1" and j["fase"] != "regular-season"):
         tx.append("Jogo eliminatório: as chances valem para os 90 minutos, sem prorrogação nem pênaltis.")
     mais, menos = mais_e_menos(sel, 10, 5)
-    return dict(mais=mais, menos=menos, todas=sel, desfalques=desf, analise=tx, jogadores=[], linhas=[], mercado=mercado_jogo(db, j),
-                casas=nomes, base=base, gols=round(sum(gols_do_mercado(r, mt, sum(lam)) if med else lam), 1), tres=[round(v, 3) for v in r], forma=[fc["seq"], ff["seq"]])
+    gols = gols_do_mercado(r, mt, sum(lam)) if med else lam
+    exatos = sorted(placares(*gols).items(), key=lambda kv: -kv[1])[:4]
+    return dict(xg=[round(v, 1) for v in gols], exatos=[[a, b, round(p, 3)] for (a, b), p in exatos], p25=round(p25, 3), pam=round(pam, 3),
+                mais=mais, menos=menos, todas=sel, desfalques=desf, analise=tx, jogadores=[], linhas=[], mercado=mercado_jogo(db, j),
+                casas=nomes, base=base, gols=round(sum(gols), 1), tres=[round(v, 3) for v in r], forma=[fc["seq"], ff["seq"]])
 
 
 # ---------- múltiplas ----------
@@ -517,6 +544,7 @@ def main():
             d = jogo_nba(db, en, calib, j) if liga == "nba" else jogo_fut(db, ef, calib, j, fd_fut)
             d.update(id=jid, lc=liga, liga=nome, esporte="NBA" if liga == "nba" else "Futebol", data=j["data_utc"], casa=j["casa"],
                      fora=j["fora"], tm=[(liga, j["casa_id"]), (liga, j["fora_id"])], noticias=[n for n in noticias if str(n["jogo_id"]) == jid])
+            d["ult"], d["h2h"] = ultimos(db, j)
             jogos.append(d)
     jogos.sort(key=lambda d: d["data"])
     ult = {}
@@ -549,16 +577,20 @@ def main():
     # escudos e fotos
     for j in rev["jogos"]:
         x = db.execute("SELECT liga, casa_id, fora_id FROM jogos WHERE id=?", (j["id"],)).fetchone()
-        j["tm"] = [(x["liga"], x["casa_id"]), (x["liga"], x["fora_id"])]
+        j["tm"], j["lc"] = [(x["liga"], x["casa_id"]), (x["liga"], x["fora_id"])], x["liga"]
     pernas = [s for m in mult for s in m["pernas"]]
     mostradas = [s for j in jogos for s in j["top"] + j["mais"] + j["menos"]] + pernas
     atleta = lambda s: json.loads(s["k"]).get("a")
-    tem = imagens.preparar({t for j in jogos + rev["jogos"] for t in j["tm"]},
+    tem = imagens.preparar({t for j in jogos + rev["jogos"] for t in j["tm"]} | {u["tm"] for j in jogos for v in j["ult"] for u in v},
                            {atleta(s) for s in mostradas} - {None} | {l["atleta"] for j in jogos for l in j["linhas"]},
                            ["nba", *LIGAS_ESPN])
     ok = lambda n: n if n in tem else None
     for j in jogos + rev["jogos"]:
         j["img"] = [ok(imagens.do_time(*t)) for t in j.pop("tm")]
+    for j in jogos:
+        for v in j["ult"]:
+            for u in v:
+                u["img"] = ok(imagens.do_time(*u.pop("tm")))
     for s in mostradas:
         s.pop("ref", None)
         s["foto"] = ok(f"a{atleta(s)}.png")
@@ -574,15 +606,8 @@ def main():
     if os.environ.get("PAINEL_PUBLICO"):       # versão de internet: sem servidor e sem cópia das imagens
         dados["publico"], dados["recentes"] = True, aovivo.consultar(lambda u: {})[0]
         url = imagens.enderecos()
-        troca = lambda n: url.get(n) if n else n
-        for j in jogos + rev["jogos"] + dados["recentes"]:
-            j["img"] = [troca(n) for n in j["img"]]
-        for x in mostradas + [l for j in jogos for l in j["linhas"]]:
-            x["foto"] = troca(x.get("foto"))
-        for x in ult.values():
-            if x.get("logo"):
-                x["logo"] = troca(x["logo"])
-        html = html.replace("<title>", '<meta name="robots" content="noindex,nofollow">\n<title>', 1)
+        dados["imgs"] = {n: u for n, u in url.items() if n.startswith(("nba", "l_"))}     # os demais a página monta pelo número
+        html = html.replace("<title>", '<meta name="robots" content="noindex,nofollow">\n<link rel="manifest" href="manifest.json">\n<link rel="apple-touch-icon" href="icone-180.png">\n<title>', 1)
     html = html.replace("/*DADOS*/null", json.dumps(dados, ensure_ascii=False).replace("</", "<\\/"))
     novo = PASTA / "painel.html.novo"      # troca de uma vez, para a página nunca ser lida pela metade
     novo.write_text(html, encoding="utf8")

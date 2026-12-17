@@ -1,4 +1,4 @@
-"""Monta a pasta site/ com o que vai para a internet: só a página e o horário da versão."""
+"""Monta a pasta site/ com o que vai para a internet: a página, o horário da versão e os ícones."""
 import json
 import os
 import re
@@ -25,6 +25,14 @@ def main():
     (SITE / "index.html").write_text(html, encoding="utf8")
     gerado = re.search(r'"gerado": "([^"]+)"', html)[1]
     (SITE / "versao.json").write_text(json.dumps({"gerado": gerado}), encoding="utf8")
+    # para instalar no celular como aplicativo
+    for n in (180, 192, 512):
+        shutil.copy(PASTA / f"icone-{n}.png", SITE)
+    (SITE / "manifest.json").write_text(json.dumps({
+        "name": "Painel do Chefe", "short_name": "Chefe", "start_url": "./", "scope": "./", "display": "standalone",
+        "background_color": "#14100f", "theme_color": "#14100f",
+        "icons": [{"src": f"icone-{n}.png", "sizes": f"{n}x{n}", "type": "image/png", "purpose": p} for n in (192, 512) for p in ("any", "maskable")],
+    }, ensure_ascii=False), encoding="utf8")
     print("site pronto:", gerado)
 
 

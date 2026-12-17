@@ -97,6 +97,8 @@ def jogo_nba(db, e, calib, j):
     duvida = {x["atleta_id"] for x in les if x["situacao"] != "Out"}
     times = {j["casa_id"]: j["casa"], j["fora_id"]: j["fora"]}
     sel, jogadores, linhas = [], defaultdict(dict), []
+    jogos_nba = {x["id"]: ((x["casa_id"], x["casa"]), (x["fora_id"], x["fora"]), x["data_utc"][:10])
+                 for x in db.execute("SELECT id, casa_id, casa, fora_id, fora, data_utc FROM jogos WHERE liga='nba'")} if props else {}
     for p in props:
         h = e.hist.get(p["atleta"])
         if not h or p["atleta"] in fora_de_jogo:
@@ -128,11 +130,13 @@ def jogo_nba(db, e, calib, j):
             em_casa = time == j["casa_id"]
             sp = [valor(l, p["est"]) >= p["minimo"] for l in h if l["em_casa"] == em_casa and l["temporada"] == j["temporada"]]
             f = e.fator(rival, p["est"], j["temporada"])
+            contra = [valor(l, p["est"]) >= p["minimo"] for l in h if jogos_nba[l["jogo_id"]][1 if l["em_casa"] else 0][0] == rival]
             linhas.append(dict(atleta=p["atleta"], k=json.dumps({"a": p["atleta"], "e": p["est"], "m": p["minimo"], "l": "mais"}, sort_keys=True), nome=nome + marca, time=times[time], est=p["est"], linha=p["linha"] if p["modo"] == "par" else None,
                                linha_ab=p["linha_ab"], p=round(pf, 3), odd=p["odd"], justa=round(1 / pf, 2) if na_faixa(p) else None,
                                h5=sum(ok[-5:]), n5=len(ok[-5:]), h10=sum(ok[-10:]), n10=len(ok[-10:]), h20=sum(ok), n20=len(ok),
                                hs=sum(sp), ns=len(sp), onde="casa" if em_casa else "fora",
-                               adv=None if p["est"] == "dd" else round(f - 1, 3), ultimos=[valor(l, p["est"]) for l in h[-5:]]))
+                               adv=None if p["est"] == "dd" else round(f - 1, 3), ultimos=[valor(l, p["est"]) for l in h[-5:]], min=p["minimo"], hc=sum(contra), nc=len(contra),
+                               g=[(valor(l, p["est"]), jogos_nba[l["jogo_id"]][1 if l["em_casa"] else 0][1], jogos_nba[l["jogo_id"]][2], int(l["em_casa"])) for l in u]))
         d = jogadores[p["atleta"]]
         d.update(nome=nome + marca, time=times[time], min=round(sum(l["min"] for l in u) / len(u), 1))
         if p["est"] == "pts" and p["modo"] == "par":
@@ -315,6 +319,65 @@ def ultimos(db, j, n=5):
         f"SELECT * FROM jogos WHERE {nba} AND pc IS NOT NULL AND ((casa_id=? AND fora_id=?) OR (casa_id=? AND fora_id=?))"
         " ORDER BY data_utc DESC LIMIT 5", (c, f, f, c))]
     return ult, h2h
+
+
+def sequencias(db, liga, t):
+    """Sequências em aberto do time (3 jogos ou mais), contadas do último jogo para trás."""
+    nba = liga == "nba"
+    filtro = "liga='nba' AND fase!='preseason'" if nba else "liga!='nba'"
+    g = [(x["pc"], x["pf"]) if x["casa_id"] == t else (x["pf"], x["pc"]) for x in db.execute(
+        f"SELECT casa_id, pc, pf FROM jogos WHERE {filtro} AND pc IS NOT NULL AND (casa_id=? OR fora_id=?) ORDER BY data_utc DESC LIMIT 40", (t, t))]
+    regras = {"v": lambda a, b: a > b, "d": lambda a, b: a < b}
+    if not nba:
+        regras |= {"i": lambda a, b: a >= b, "s": lambda a, b: a <= b, "m": lambda a, b: a + b > 2, "u": lambda a, b: a + b < 3,
+                   "a": lambda a, b: a > 0 and b > 0, "g": lambda a, b: a > 0, "c": lambda a, b: b > 0}
+    r = {}
+    for k, f in regras.items():
+        n = next((i for i, x in enumerate(g) if not f(*x)), len(g))
+        if n >= 3:
+            r[k] = n
+    if r.get("i") == r.get("v"):
+        r.pop("i", None)
+    if r.get("s") == r.get("d"):
+        r.pop("s", None)
+    return r
+
+
+def casa_fora(db, j):
+    """O mandante só em casa e o visitante só fora, nos últimos 12 meses. None com menos de 5 jogos."""
+    filtro = "liga='nba' AND fase!='preseason'" if j["liga"] == "nba" else "liga!='nba'"
+    saida = []
+    for lado, t in (("casa_id", j["casa_id"]), ("fora_id", j["fora_id"])):
+        g = [(x["pc"], x["pf"]) if lado == "casa_id" else (x["pf"], x["pc"]) for x in db.execute(
+            f"SELECT pc, pf FROM jogos WHERE {filtro} AND pc IS NOT NULL AND {lado}=? AND data_utc>=date('now','-365 days')", (t,))]
+        if len(g) < 5:
+            return None
+        m = lambda f: round(sum(f(a, b) for a, b in g) / len(g), 3)
+        saida.append({"n": len(g), "v": m(lambda a, b: a > b), "e": m(lambda a, b: a == b), "gf": m(lambda a, b: a), "gs": m(lambda a, b: b),
+                      "m25": m(lambda a, b: a + b > 2), "amb": m(lambda a, b: a > 0 and b > 0)})
+    return saida
+
+
+def ranking(db, liga):
+    """Cinco times à frente em cada número, na temporada mais recente com jogos; pelo menos 7 jogos por time."""
+    copa = liga in COPAS
+    r = db.execute("SELECT MAX(temporada) FROM jogos WHERE liga=? AND pc IS NOT NULL AND fase!='preseason'", (liga,)).fetchone()[0]
+    if copa or r is None:
+        return None
+    t = defaultdict(list)
+    for x in db.execute("SELECT * FROM jogos WHERE liga=? AND temporada=? AND pc IS NOT NULL AND fase!='preseason'", (liga, r)):
+        t[(x["casa_id"], x["casa"])].append((x["pc"], x["pf"]))
+        t[(x["fora_id"], x["fora"])].append((x["pf"], x["pc"]))
+    t = {k: g for k, g in t.items() if len(g) >= 7}
+    if len(t) < 8:
+        return None
+    regras = ({"v": (lambda a, b: a > b, 1), "gf": (lambda a, b: a, 1), "gs": (lambda a, b: b, -1)} if liga == "nba" else
+              {"m25": (lambda a, b: a + b > 2, 1), "amb": (lambda a, b: a > 0 and b > 0, 1), "v": (lambda a, b: a > b, 1)})
+    saida = {}
+    for k, (f, sinal) in regras.items():
+        xs = [(sum(f(a, b) for a, b in g) / len(g), len(g), nome, tid) for (tid, nome), g in t.items()]
+        saida[k] = [{"t": nome, "tm": (liga, tid), "x": round(x, 3), "n": n} for x, n, nome, tid in sorted(xs, key=lambda y: (-sinal * y[0], -y[1]))[:5]]
+    return saida
 
 
 def contar(seq):
@@ -557,6 +620,7 @@ def main():
             d.update(id=jid, lc=liga, liga=nome, esporte="NBA" if liga == "nba" else "Futebol", data=j["data_utc"], casa=j["casa"],
                      fora=j["fora"], tm=[(liga, j["casa_id"]), (liga, j["fora_id"])], noticias=[n for n in noticias if str(n["jogo_id"]) == jid])
             d["ult"], d["h2h"] = ultimos(db, j)
+            d["seq"], d["cf"] = [sequencias(db, liga, j["casa_id"]), sequencias(db, liga, j["fora_id"])], casa_fora(db, j)
             jogos.append(d)
     jogos.sort(key=lambda d: d["data"])
     ult = {}
@@ -571,7 +635,7 @@ def main():
                    " FROM jogos WHERE liga='nba' AND fase!='preseason'", (agora(),)).fetchone()
     ult = {"NBA": {"n": r[0], "ultimo": r[1], "proximo": r[2]}} | ult
     for liga, nome in [("nba", "NBA"), *LIGAS_ESPN.items()]:
-        ult[nome]["st"] = numeros_da_liga(db, liga)
+        ult[nome]["st"], ult[nome]["rk"] = numeros_da_liga(db, liga), ranking(db, liga)
     pool = montar_pool(jogos)
     mult = melhores(pool)
     for j in jogos:
@@ -595,7 +659,8 @@ def main():
     pernas = [s for m in mult for s in m["pernas"]]
     mostradas = [s for j in jogos for s in j["top"] + j["mais"] + j["menos"]] + pernas
     atleta = lambda s: json.loads(s["k"]).get("a")
-    tem = imagens.preparar({t for j in jogos + rev["jogos"] for t in j["tm"]} | {u["tm"] for j in jogos for v in j["ult"] for u in v},
+    tem = imagens.preparar({t for j in jogos + rev["jogos"] for t in j["tm"]} | {u["tm"] for j in jogos for v in j["ult"] for u in v}
+                           | {u["tm"] for l in ult.values() for v in (l.get("rk") or {}).values() for u in v},
                            {atleta(s) for s in mostradas} - {None} | {l["atleta"] for j in jogos for l in j["linhas"]},
                            ["nba", *LIGAS_ESPN])
     ok = lambda n: n if n in tem else None
@@ -603,6 +668,10 @@ def main():
         j["img"] = [ok(imagens.do_time(*t)) for t in j.pop("tm")]
     for j in jogos:
         for v in j["ult"]:
+            for u in v:
+                u["img"] = ok(imagens.do_time(*u.pop("tm")))
+    for l in ult.values():
+        for v in (l.get("rk") or {}).values():
             for u in v:
                 u["img"] = ok(imagens.do_time(*u.pop("tm")))
     for s in mostradas:

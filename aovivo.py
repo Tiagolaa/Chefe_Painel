@@ -4,7 +4,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from fonte import PASTA, SITE, ErroFonte, baixar
-from modelo import valor
+from modelo import FUT, valor
 from revisao import NOMES_EST
 
 JANELA = 72         # horas depois do início em que o jogo ainda aparece
@@ -31,18 +31,25 @@ def andamento(ref, pc, pf, box):
             return ("bateu", f"já bateu, {tem}") if v >= ref["m"] else ("nao", f"{tem}, falta{'m' if ref['m'] - v > 1 else ''} {ref['m'] - v:g}")
         return ("perdeu", f"não bateu, {tem}") if v >= ref["m"] else ("sim", f"batendo agora, {tem}")
     g = pc + pf
-    if e in ("mais15", "mais25"):
-        n = 2 if e == "mais15" else 3
-        return ("bateu", "já bateu") if g >= n else ("nao", f"falta{'m' if n - g > 1 else ''} {n - g} gol{'s' if n - g > 1 else ''}")
-    if e == "menos25":
-        return ("perdeu", "não bateu") if g >= 3 else ("sim", "batendo agora")
+    if e == "vence":
+        dif = (pc - pf) * (1 if ref["t"] == "casa" else -1)
+        return ("sim", f"batendo agora, {dif} na frente") if dif > 0 else ("nao", f"{-dif} atrás" if dif else "jogo empatado")
+    if e == "total":
+        if ref["l"] == "mais":
+            return ("bateu", f"já bateu, {g} pontos") if g > ref["m"] else ("nao", f"{g} pontos até agora")
+        return ("perdeu", f"não bateu, {g} pontos") if g > ref["m"] else ("sim", f"{g} pontos até agora")
+    meta = {"mais15": (g, 2), "mais25": (g, 3), "casa_marca": (pc, 1), "fora_marca": (pf, 1), "casa_2": (pc, 2), "fora_2": (pf, 2)}.get(e)
+    if meta:
+        n = meta[1] - meta[0]
+        return ("bateu", "já bateu") if n <= 0 else ("nao", f"falta{'m' if n > 1 else ''} {n} gol{'s' if n > 1 else ''}")
+    if e in ("menos25", "menos35"):
+        return ("sim", "batendo agora") if FUT[e](pc, pf) else ("perdeu", "não bateu")
     if e in ("ambos", "nao_ambos"):
         os_dois = pc > 0 and pf > 0
         if e == "ambos":
             return ("bateu", "já bateu") if os_dois else ("nao", "falta um time marcar" if g else "ninguém marcou ainda")
         return ("perdeu", "não bateu") if os_dois else ("sim", "batendo agora")
-    ok = {"casa": pc > pf, "empate": pc == pf, "fora": pc < pf, "casa_empate": pc >= pf, "fora_empate": pc <= pf}[e]
-    return ("sim", "batendo agora") if ok else ("nao", "não está batendo agora")
+    return ("sim", "batendo agora") if FUT[e](pc, pf) else ("nao", "não está batendo agora")
 
 
 def box_nba(ler, jogo_id):

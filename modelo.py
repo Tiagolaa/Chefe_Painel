@@ -282,12 +282,42 @@ def placares(lc, lf, n=11):
     return {k: v / s for k, v in m.items()}
 
 
+# tipo de palpite -> acertou com o placar (gols do mandante, gols do visitante)?
+FUT = {
+    "casa": lambda c, f: c > f, "empate": lambda c, f: c == f, "fora": lambda c, f: c < f,
+    "casa_empate": lambda c, f: c >= f, "fora_empate": lambda c, f: c <= f, "vence_um": lambda c, f: c != f,
+    "mais15": lambda c, f: c + f >= 2, "mais25": lambda c, f: c + f >= 3, "menos25": lambda c, f: c + f <= 2,
+    "menos35": lambda c, f: c + f <= 3, "ambos": lambda c, f: c > 0 and f > 0, "nao_ambos": lambda c, f: not (c > 0 and f > 0),
+    "casa_marca": lambda c, f: c > 0, "fora_marca": lambda c, f: f > 0, "casa_2": lambda c, f: c >= 2, "fora_2": lambda c, f: f >= 2,
+    "ce15": lambda c, f: c >= f and c + f >= 2, "fe15": lambda c, f: c <= f and c + f >= 2,
+}
+# tipos sem odd própria na fonte: saem das odds de resultado e de gols, ou do histórico se não houver odds
+DERIVADOS = ("mais15", "menos35", "ambos", "casa_marca", "fora_marca", "casa_2", "fora_2", "ce15", "fe15", "vence_um")
+
+
 def mercados_fut(lc, lf):
     m = placares(lc, lf)
-    P = lambda f: sum(v for (i, j), v in m.items() if f(i, j))
-    return {"casa": P(lambda i, j: i > j), "empate": P(lambda i, j: i == j), "fora": P(lambda i, j: i < j),
-            "mais15": P(lambda i, j: i + j >= 2), "mais25": P(lambda i, j: i + j >= 3),
-            "mais35": P(lambda i, j: i + j >= 4), "ambos": P(lambda i, j: i and j)}
+    return {k: sum(v for (i, j), v in m.items() if f(i, j)) for k, f in FUT.items()}
+
+
+def gols_do_mercado(r, p25, total):
+    """Gols esperados de cada time que as odds embutem: r = chances de casa/empate/fora, p25 = mais de 2,5 gols.
+    Sem odds de gols, usa o total esperado pelo histórico."""
+    if p25 is not None:
+        a, b = .3, 7.0
+        for _ in range(30):
+            total = (a + b) / 2
+            a, b = (total, b) if 1 - math.exp(-total) * (1 + total + total * total / 2) < p25 else (a, total)
+    a, b = .02, .98
+    for _ in range(14):
+        s = (a + b) / 2
+        pc, pf, dif, ac, af = math.exp(-total * s), math.exp(-total * (1 - s)), 0.0, 0.0, 0.0
+        for k in range(1, 12):
+            dif += pc * af - pf * ac
+            ac, af = ac + pc, af + pf
+            pc, pf = pc * total * s / k, pf * total * (1 - s) / k
+        a, b = (s, b) if dif < r[0] - r[2] else (a, s)
+    return total * s, total * (1 - s)
 
 
 def sem_margem(*odds):
@@ -343,21 +373,31 @@ def percorrer_fut(db, mapa, testar=False):
     e, testes = EstadoFut(), []
     for data, liga, c, f, gc, gf, o in jogos_futebol(db, mapa):
         if testar and o is not None and min(len(e.t[c]), len(e.t[f])) >= 10:
-            m = mercados_fut(*e.lambdas(liga, c, f))
+            lam = e.lambdas(liga, c, f)
+            m = mercados_fut(*lam)
             v = sem_margem(o["med_c"], o["med_e"], o["med_f"])
             t = sem_margem(o["med_mais25"], o["med_menos25"])
             base = dict(data=data, liga=liga)
             if v:
                 for k, q, y in zip(("casa", "empate", "fora"), v, (gc > gf, gc == gf, gc < gf)):
                     testes.append(base | dict(est=k, modelo=m[k], mercado=q, bateu=int(y)))
-            for k, y in (("mais25", gc + gf >= 3), ("mais15", gc + gf >= 2), ("ambos", gc > 0 and gf > 0)):
-                testes.append(base | dict(est=k, modelo=m[k], bateu=int(y),
-                                          mercado=t[0] if t and k == "mais25" else None))
+            testes.append(base | dict(est="mais25", modelo=m["mais25"], bateu=int(gc + gf >= 3), mercado=t[0] if t else None))
+            emb = mercados_fut(*gols_do_mercado(v, t[0] if t else None, sum(lam))) if v else None
+            for k in DERIVADOS:
+                y = int(bool(FUT[k](gc, gf)))
+                testes.append(base | dict(est=k, modelo=m[k], bateu=y, mercado=None))
+                if emb:
+                    testes.append(base | dict(est=k, modelo=emb[k], bateu=y, mercado=None, embutido=True))
         e.somar(liga, c, f, gc, gf)
     return e, testes
 
 
 # ---------- avaliação ----------
+def tabela(t):
+    """Nome da calibração: com odd própria, com chance embutida nas odds (_mk) ou só com histórico (_sm)."""
+    return grupo(t) + ("" if t.get("mercado") is not None else "_mk" if t.get("embutido") else "_sm")
+
+
 def grupo(t):
     if "modo" in t:
         return "nba_dd" if t["est"] in ("dd", "td") else "nba_" + t["modo"]
@@ -388,13 +428,13 @@ def prever(b, t):
 
 
 def final(calib, t):
-    return prever(calib[grupo(t) + ("" if t.get("mercado") is not None else "_sm")]["b"], t)
+    return prever(calib[tabela(t)]["b"], t)
 
 
 def avaliar(testes):
     g = defaultdict(list)
     for t in testes:
-        g[grupo(t) + ("" if t.get("mercado") is not None else "_sm")].append(t)
+        g[tabela(t)].append(t)
         if t.get("mercado") is not None and grupo(t).startswith("fut"):
             g[grupo(t) + "_sm"].append(t | {"mercado": None})
     calib = {}

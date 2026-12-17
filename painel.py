@@ -11,7 +11,7 @@ import odds_api
 import revisao
 from coletar import LIGAS_ESPN, agora, proximos
 from fonte import PASTA
-from modelo import (CALIB, abrir, final, ler_props, mapear_times, mercados_fut, percorrer_fut,
+from modelo import (CALIB, DERIVADOS, abrir, final, gols_do_mercado, ler_props, mapear_times, mercados_fut, percorrer_fut,
                     percorrer_nba, sem_margem, valor)
 
 NOMES = {"pts": "pontos", "reb": "rebotes", "ast": "assistências", "tres": "cestas de 3", "stl": "roubos",
@@ -41,9 +41,9 @@ def lista(xs):
     return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + " e " + xs[-1]
 
 
-def selecao(rotulo, p, odd=None, odd_ab=None, apoio="", mercado=None, jogador=None, h=0, testada=True, dois_lados=True, ref=None):
+def selecao(rotulo, p, odd=None, odd_ab=None, apoio="", mercado=None, jogador=None, h=0, testada=True, dois_lados=True, ref=None, fam=None):
     """h = frequência recente, só para desempatar seleções com a mesma chance."""
-    return {"justa": round(1 / p, 2) if mercado is not None and testada and p > 0 else None, "ref": ref, "h": h, "testada": testada, "dois_lados": dois_lados, "rotulo": rotulo, "p": round(p, 4), "odd": odd, "odd_ab": odd_ab, "apoio": apoio,
+    return {"justa": round(1 / p, 2) if mercado is not None and testada and p > 0 else None, "ref": ref, "fam": fam or ("jogador" if jogador else None), "h": h, "testada": testada, "dois_lados": dois_lados, "rotulo": rotulo, "p": round(p, 4), "odd": odd, "odd_ab": odd_ab, "apoio": apoio,
             "mercado": round(mercado, 4) if mercado is not None else None, "jogador": jogador}
 
 
@@ -60,7 +60,7 @@ def mais_e_menos(sel, n_mais=8, n_menos=6):
             if len(saida) == n:
                 break
         return saida
-    alta = sorted((s for s in sel if s["p"] >= .60 and (s["odd"] is None or s["odd"] >= 1.15)), key=lambda s: (-round(s["p"], 2), -s["h"]))
+    alta = sorted((s for s in sel if s["p"] >= .60 and (s["odd"] or 1 / s["p"]) >= (1.15 if s["odd"] else 1.12)), key=lambda s: (-round(s["p"], 2), -s["h"]))
     baixa = sorted((s for s in sel if .15 <= s["p"] <= .40), key=lambda s: s["p"])
     return escolher(alta, n_mais, 1), escolher(baixa, n_menos, 1)
 
@@ -71,6 +71,22 @@ def na_faixa(p):
     if p["modo"] == "par":
         return True
     return p["mercado"] <= .60 if p["est"] in ("dd", "td") else .30 <= p["mercado"] <= .70
+
+
+def palpites_do_jogo_nba(db, j):
+    """Vencedor e total de pontos, pelo mercado sem a margem da casa (testado em 1.600 jogos)."""
+    o, saida = {}, []
+    for x in ultimas_odds(db, j["id"]):
+        o.setdefault((x["mercado"], x["lado"]), x)
+    c, f = o.get(("vencedor", "casa")), o.get(("vencedor", "fora"))
+    if c and f:
+        for lado, x, p in zip(("casa", "fora"), (c, f), sem_margem(c["odd"], f["odd"])):
+            saida.append(selecao(f"{j[lado]} vence", p, x["odd"], x["odd_abertura"], "", p, ref={"e": "vence", "t": lado}, fam="resultado"))
+    a, b = o.get(("total", "mais")), o.get(("total", "menos"))
+    if a and b and a["linha"]:
+        for lado, nome, x, p in zip(("mais", "menos"), ("Mais", "Menos"), (a, b), sem_margem(a["odd"], b["odd"])):
+            saida.append(selecao(f"{nome} de {br(a['linha'])} pontos no jogo", p, x["odd"], None, "", p, ref={"e": "total", "m": a["linha"], "l": lado}, fam="pontos"))
+    return saida
 
 
 def jogo_nba(db, e, calib, j):
@@ -124,6 +140,7 @@ def jogo_nba(db, e, calib, j):
                      p_mais=round(pf, 3), odd=p["odd"], odd_ab=p["odd_ab"], ultimos=[l["pts"] for l in u])
         if p["est"] == "dd":
             d.update(dd=round(pf, 3), dd_odd=p["odd"], dd_n=sum(valor(l, "dd") for l in u))
+    sel += palpites_do_jogo_nba(db, j)
     tabela = sorted((d for d in jogadores.values() if "linha" in d), key=lambda d: -d["media"])
 
     # desfalques importantes: pela média recente de minutos e pontos
@@ -223,6 +240,10 @@ def mercado_jogo(db, j):
 
 
 # ---------- futebol ----------
+# palpites da mesma família dizem quase a mesma coisa; em destaque vai só um de cada
+FAMILIA = {k: "resultado" for k in ("casa", "empate", "fora", "casa_empate", "fora_empate", "vence_um", "ce15", "fe15")} \
+    | {k: "gols" for k in ("mais15", "mais25", "menos25", "menos35", "ambos", "nao_ambos")} \
+    | {k: "gols do time" for k in ("casa_marca", "fora_marca", "casa_2", "fora_2")}
 COPAS = {"por.taca.portugal", "usa.open", "usa.usl.l1.cup", "nor.1.promotion.relegation"}
 
 
@@ -269,7 +290,8 @@ def contar(seq):
 def jogo_fut(db, e, calib, j, fd_fut):
     c, f, casa, fora = j["casa_id"], j["fora_id"], j["casa"], j["fora"]
     poucos = min(len(e.t[c]), len(e.t[f])) < 8
-    m = mercados_fut(*e.lambdas(j["liga"], c, f))
+    lam = e.lambdas(j["liga"], c, f)
+    m = mercados_fut(*lam)
     odds = defaultdict(dict)
     for x in ultimas_odds(db, j["id"]):
         odds[x["casa_aposta"]][(x["mercado"], x["lado"])] = x
@@ -309,9 +331,18 @@ def jogo_fut(db, e, calib, j, fd_fut):
     prob = lambda est, mer: final(calib, {"est": est, "modelo": m[est], "mercado": mer})
     r = [prob(k, v) for k, v in zip(("casa", "empate", "fora"), mk)]
     r = [v / sum(r) for v in r]
-    p25, p15, pam = prob("mais25", mt), prob("mais15", None), prob("ambos", None)
-    if mt is not None:              # mantém os dois totais coerentes entre si
-        p15 = max(p15, p25 + .08)
+    p25 = prob("mais25", mt)
+    # os demais saem dos gols que as odds embutem; sem odds, do histórico dos times
+    firme = bool(med) and mt is not None
+    emb = mercados_fut(*gols_do_mercado(r, mt, sum(lam))) if med else None
+    d = {k: final(calib, {"est": k, "modelo": emb[k], "embutido": True}) if med else prob(k, None) for k in DERIVADOS}
+    # mantém os palpites coerentes entre si
+    d["mais15"] = max(d["mais15"], min(p25 + .08, .97))
+    d["menos35"] = max(d["menos35"], min(1 - p25 + .08, .97))
+    d["vence_um"] = r[0] + r[2]
+    d["ce15"], d["fe15"] = min(d["ce15"], r[0] + r[1], d["mais15"]), min(d["fe15"], r[2] + r[1], d["mais15"])
+    d["casa_2"], d["fora_2"] = min(d["casa_2"], d["casa_marca"]), min(d["fora_2"], d["fora_marca"])
+    p15, pam = d["mais15"], d["ambos"]
 
     def melhor(mercado, lado):
         v = [o[(mercado, lado)] for o in odds.values() if (mercado, lado) in o and (mercado != "total" or o[(mercado, lado)]["linha"] == 2.5)]
@@ -339,15 +370,24 @@ def jogo_fut(db, e, calib, j, fd_fut):
     sel.append(selecao("Menos de 2,5 gols", 1 - p25, *melhor("total", "menos"), "", 1 - mt if mt is not None else None))
     sel.append(selecao("Ambos marcam", pam, None, None, "aconteceu em " + ap("ambos")))
     sel.append(selecao("Ambos não marcam", 1 - pam))
-    for s, k in zip(sel, ("casa", "empate", "fora", "casa_empate", "fora_empate", "mais15", "mais25", "menos25", "ambos", "nao_ambos")):
-        s["ref"] = {"e": k}
+    sel.append(selecao("Menos de 3,5 gols", d["menos35"]))
+    sel.append(selecao("Alguém vence (sem empate)", d["vence_um"], mercado=mk[0] + mk[2] if med else None))
+    for k, rot in (("casa_marca", f"{casa} marca gol"), ("fora_marca", f"{fora} marca gol"), ("casa_2", f"{casa} marca 2+ gols"), ("fora_2", f"{fora} marca 2+ gols"),
+                   ("ce15", f"{casa} ou empate, e mais de 1,5 gol"), ("fe15", f"{fora} ou empate, e mais de 1,5 gol")):
+        sel.append(selecao(rot, d[k]))
+    for s, k in zip(sel, ("casa", "empate", "fora", "casa_empate", "fora_empate", "mais15", "mais25", "menos25", "ambos", "nao_ambos",
+                       "menos35", "vence_um", "casa_marca", "fora_marca", "casa_2", "fora_2", "ce15", "fe15")):
+        s["ref"], s["fam"] = {"e": k}, FAMILIA[k]
         mk_lado = {"casa": ("vencedor", "casa"), "empate": ("vencedor", "empate"), "fora": ("vencedor", "fora"),
                    "mais25": ("total", "mais"), "menos25": ("total", "menos")}.get(k)
         if mk_lado and (m2 := outra_casa(*mk_lado)):
             s["melhor_odd"], s["melhor_casa"] = m2
         # em copa os times vêm de divisões diferentes e o histórico não mede essa distância; sem odd, não é confiável
-        if s["mercado"] is None and (poucos or j["liga"] in COPAS):
+        if s["mercado"] is None and not firme and (poucos or j["liga"] in COPAS):
             s["testada"] = False
+        s["emb"] = bool(med) and s["mercado"] is None
+        if firme and s["justa"] is None:
+            s["justa"] = round(1 / s["p"], 2)
 
     desf = desfalques_fut(db, c, casa) + desfalques_fut(db, f, fora)
     h2h = db.execute("SELECT * FROM jogos WHERE pc IS NOT NULL AND ((casa_id=? AND fora_id=?) OR (casa_id=? AND fora_id=?))"
@@ -380,9 +420,9 @@ def jogo_fut(db, e, calib, j, fd_fut):
         tx.append("Sem odds e com times de divisões diferentes, estas chances são fracas: o histórico não mede a distância entre as divisões.")
     if j["liga"] in ("por.taca.portugal", "usa.open") or (j["liga"] == "usa.1" and j["fase"] != "regular-season"):
         tx.append("Jogo eliminatório: as chances valem para os 90 minutos, sem prorrogação nem pênaltis.")
-    mais, menos = mais_e_menos(sel, 5, 4)
+    mais, menos = mais_e_menos(sel, 10, 5)
     return dict(mais=mais, menos=menos, todas=sel, desfalques=desf, analise=tx, jogadores=[], linhas=[], mercado=mercado_jogo(db, j),
-                casas=nomes, base=base, tres=[round(v, 3) for v in r], forma=[fc["seq"], ff["seq"]])
+                casas=nomes, base=base, gols=round(sum(gols_do_mercado(r, mt, sum(lam)) if med else lam), 1), tres=[round(v, 3) for v in r], forma=[fc["seq"], ff["seq"]])
 
 
 # ---------- múltiplas ----------
@@ -405,12 +445,13 @@ def montar_pool(jogos):
 
 def melhores_do_jogo(j, n=2):
     """Os palpites de maior chance do jogo, só em faixa testada, sem jogador em dúvida e sem odd irrisória."""
-    c = sorted((s for s in j["todas"] if s["testada"] and s["p"] >= .5 and (s["odd"] is None or s["odd"] >= 1.15)
-                and "(dúvida)" not in s["rotulo"]), key=lambda s: (-round(s["p"], 2), -s["h"]))
+    c = sorted((s for s in j["todas"] if s["testada"] and s["p"] >= .5 and (s["odd"] or 1 / s["p"]) >= (1.15 if s["odd"] else 1.12)
+                and "(dúvida)" not in s["rotulo"]), key=lambda s: (s["ref"]["e"] == "vence_um", -round(s["p"], 2), -s["h"]))
     saida, vistos = [], set()
     for s in c:
-        if (s["jogador"] or s["rotulo"]) not in vistos:
-            vistos.add(s["jogador"] or s["rotulo"])
+        ch = s["jogador"] or s.get("fam") or s["ref"]["e"]
+        if ch not in vistos:
+            vistos.add(ch)
             saida.append(s)
     return saida[:n]
 
@@ -526,7 +567,7 @@ def main():
             l["foto"] = ok(f"a{l.pop('atleta')}.png") if "atleta" in l else l.get("foto")
     for liga, nome in [("nba", "NBA"), *LIGAS_ESPN.items()]:
         ult[nome]["logo"] = ok(f"l_{liga}.png")
-    dados = {"gerado": agora(), "jogos": jogos, "multiplas": mult, "opcoes": opcoes_banca(pool), "ligas": ult,
+    dados = {"gerado": agora(), "nl": {"nba": "NBA", **LIGAS_ESPN}, "jogos": jogos, "multiplas": mult, "opcoes": opcoes_banca(pool), "ligas": ult,
              "revisao": rev, "resultados": revisao.resultados(db), "api": odds_api.situacao(db),
              "acerto": {k: {x: v.get(x) for x in ("n_teste", "perda_modelo", "perda_mercado", "perda_final", "faixas")} for k, v in calib.items()}}
     html = (PASTA / "modelo_painel.html").read_text(encoding="utf8")

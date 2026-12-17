@@ -7,7 +7,7 @@ import math
 from collections import defaultdict
 from datetime import datetime, timezone
 
-from modelo import valor
+from modelo import FUT, valor
 
 ESQUEMA = """
 CREATE TABLE IF NOT EXISTS palpites(
@@ -24,7 +24,11 @@ NOMES_EST = {"pts": "pontos", "reb": "rebotes", "ast": "assistências", "tres": 
              "dd": "duplo-duplo", "td": "triplo-duplo", "casa": "vitória do mandante", "empate": "empate",
              "fora": "vitória do visitante", "casa_empate": "mandante ou empate", "fora_empate": "visitante ou empate",
              "mais15": "mais de 1,5 gol", "mais25": "mais de 2,5 gols", "menos25": "menos de 2,5 gols",
-             "ambos": "ambos marcam", "nao_ambos": "ambos não marcam"}
+             "ambos": "ambos marcam", "nao_ambos": "ambos não marcam", "menos35": "menos de 3,5 gols",
+             "vence_um": "sem empate", "casa_marca": "mandante marca", "fora_marca": "visitante marca",
+             "casa_2": "mandante marca 2+ gols", "fora_2": "visitante marca 2+ gols",
+             "ce15": "mandante ou empate e mais de 1,5 gol", "fe15": "visitante ou empate e mais de 1,5 gol",
+             "vence": "vencedor do jogo", "total": "total de pontos"}
 
 
 def br(v, n=0):
@@ -48,7 +52,20 @@ def registrar(db, jogo, agora):
 UM = {"reb": "rebote", "pts": "ponto", "ast": "assistência", "tres": "cesta de 3", "stl": "roubo", "blk": "toco"}
 
 
+def conferir_jogo_nba(j, ref):
+    """Vencedor e total de pontos, com prorrogação."""
+    c, f = j["pc"], j["pf"]
+    placar = f"{j['casa']} {c} x {f} {j['fora']}"
+    if ref["e"] == "vence":
+        return int((c > f) == (ref["t"] == "casa")), placar, ""
+    if c + f == ref["m"]:
+        return -1, f"{c + f} pontos", "Deu exatamente a linha: aposta devolvida."
+    return int((c + f > ref["m"]) == (ref["l"] == "mais")), f"{c + f} pontos", ""
+
+
 def conferir_nba(db, j, ref):
+    if "a" not in ref:
+        return conferir_jogo_nba(j, ref)
     l = db.execute("SELECT * FROM jogador_jogo WHERE jogo_id=? AND atleta_id=?", (j["id"], ref["a"])).fetchone()
     if not l:
         return -1, "não jogou", "Palpite anulado: o jogador não entrou em quadra."
@@ -80,12 +97,10 @@ def conferir_fut(db, j, ref):
     placar = f"{j['casa']} {c} x {f} {j['fora']}"
     if "AET" in (j["situacao"] or "") or "PEN" in (j["situacao"] or ""):
         # foi à prorrogação: em 90 minutos estava empatado, mas a fonte não dá os gols do tempo normal
-        if e in ("casa", "fora", "empate", "casa_empate", "fora_empate"):
+        if e in ("casa", "fora", "empate", "casa_empate", "fora_empate", "vence_um"):
             return int("empate" in e), "empate em 90 minutos", "Decidido na prorrogação ou nos pênaltis."
         return -1, placar, "Foi à prorrogação; não dá para conferir os gols dos 90 minutos."
-    r = {"casa": c > f, "empate": c == f, "fora": c < f, "casa_empate": c >= f, "fora_empate": c <= f,
-         "mais15": c + f >= 2, "mais25": c + f >= 3, "menos25": c + f <= 2, "ambos": c > 0 and f > 0,
-         "nao_ambos": not (c > 0 and f > 0)}[e]
+    r = FUT[e](c, f)
     verm = db.execute("SELECT nome FROM escalacoes WHERE jogo_id=? AND vermelhos>0", (j["id"],)).fetchall()
     return int(r), placar, ("Houve expulsão: " + ", ".join(x[0] for x in verm) + ".") if verm else ""
 

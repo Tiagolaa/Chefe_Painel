@@ -42,11 +42,18 @@ LIGAS_ESPN = {
     "eng.4": "Inglaterra - League Two",
     "ita.2": "Itália - Série B",
     "esp.2": "Espanha - 2ª divisão",
+    "eng.2": "Inglaterra - Championship",
+    "eng.3": "Inglaterra - League One",
+    "ger.2": "Alemanha - 2. Bundesliga",
+    "ned.1": "Holanda - Eredivisie",
+    "bel.1": "Bélgica - Pro League",
+    "sco.1": "Escócia - Premiership",
 }
 # football-data.co.uk: média de várias casas. (arquivo, liga do banco)
 FD_NOVAS = {"NOR": "nor.1", "SWE": "swe.1", "DNK": "den.1", "FIN": "fin.1", "ROU": "rou.1", "USA": "usa.1", "AUT": "aut.1"}
 FD_PRINCIPAIS = {"P1": "por.1", "G1": "gre.1", "T1": "tur.1",
-                 "F2": "fra.2", "E3": "eng.4", "I2": "ita.2", "SP2": "esp.2"}
+                 "F2": "fra.2", "E3": "eng.4", "I2": "ita.2", "SP2": "esp.2",
+                 "E1": "eng.2", "E2": "eng.3", "D2": "ger.2", "N1": "ned.1", "B1": "bel.1", "SC0": "sco.1"}
 FD = "https://www.football-data.co.uk/"
 
 ESQUEMA = """

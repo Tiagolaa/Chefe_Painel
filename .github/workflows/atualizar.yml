@@ -9,6 +9,7 @@ permissions:
   contents: write
   pages: write
   id-token: write
+  actions: write
 concurrency:
   group: painel
   cancel-in-progress: false
@@ -69,3 +70,7 @@ jobs:
           path: site
       - id: publicar
         uses: actions/deploy-pages@v5
+      # o relógio do GitHub falha muito: cada atualização marca a seguinte
+      - name: Marcar a próxima
+        if: ${{ !cancelled() }}
+        run: gh workflow run proxima.yml --ref main

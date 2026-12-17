@@ -1,0 +1,18 @@
+name: Marcar a próxima atualização
+# espera e chama a atualização de novo. Para desligar tudo: Actions, escolher este fluxo, Disable workflow
+on:
+  workflow_dispatch:
+permissions:
+  actions: write
+concurrency:
+  group: proxima
+  cancel-in-progress: true      # só existe uma espera por vez
+jobs:
+  esperar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - run: sleep 780
+      - run: gh workflow run atualizar.yml --ref main --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

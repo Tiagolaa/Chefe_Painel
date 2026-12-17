@@ -598,6 +598,16 @@ def melhores(pool):
     return saida
 
 
+def cartao_link():
+    """Título, texto e imagem que aparecem quando alguém manda o link por mensagem."""
+    dono, _, repo = os.environ.get("GITHUB_REPOSITORY", "").partition("/")
+    base = f"https://{dono.lower()}.github.io/{repo}/" if repo else ""
+    t = "Chances calculadas para NBA e futebol, com placar ao vivo e o preço justo de cada palpite."
+    return "".join(f'<meta {a}="{n}" content="{v}">\n' for a, n, v in (
+        ("name", "description", t), ("property", "og:type", "website"), ("property", "og:title", "Painel do Chefe"), ("property", "og:description", t),
+        ("property", "og:image", base + "icone-512.png"), ("property", "og:url", base), ("name", "twitter:card", "summary")) if v)
+
+
 def main():
     db = abrir()
     db.executescript(revisao.ESQUEMA)
@@ -686,12 +696,14 @@ def main():
     dados = {"gerado": agora(), "nl": {"nba": "NBA", **LIGAS_ESPN}, "jogos": jogos, "multiplas": mult, "opcoes": opcoes_banca(pool), "ligas": ult,
              "revisao": rev, "resultados": revisao.resultados(db), "api": odds_api.situacao(db),
              "acerto": {k: {x: v.get(x) for x in ("n_teste", "perda_modelo", "perda_mercado", "perda_final", "faixas")} for k, v in calib.items()}}
+    par = PASTA / "parceiros.json"       # links de afiliado; sem link, a área não aparece
+    dados["parceiros"] = [x for x in json.loads(par.read_text(encoding="utf8")) if x["link"].startswith("https://")] if par.exists() else []
     html = (PASTA / "modelo_painel.html").read_text(encoding="utf8")
     if os.environ.get("PAINEL_PUBLICO"):       # versão de internet: sem servidor e sem cópia das imagens
         dados["publico"], dados["recentes"] = True, aovivo.consultar(lambda u: {})[0]
         url = imagens.enderecos()
         dados["imgs"] = {n: u for n, u in url.items() if n.startswith(("nba", "l_"))}     # os demais a página monta pelo número
-        html = html.replace("<title>", '<meta name="robots" content="noindex,nofollow">\n<link rel="manifest" href="manifest.json">\n<link rel="apple-touch-icon" href="icone-180.png">\n<title>', 1)
+        html = html.replace("<title>", '<meta name="robots" content="noindex,nofollow">\n<link rel="manifest" href="manifest.json">\n<link rel="apple-touch-icon" href="icone-180.png">\n' + cartao_link() + '<title>', 1)
     html = html.replace("/*DADOS*/null", json.dumps(dados, ensure_ascii=False).replace("</", "<\\/"))
     novo = PASTA / "painel.html.novo"      # troca de uma vez, para a página nunca ser lida pela metade
     novo.write_text(html, encoding="utf8")

@@ -1,0 +1,71 @@
+name: Atualizar o painel
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: painel
+  cancel-in-progress: false
+jobs:
+  atualizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment:
+      name: github-pages
+      url: ${{ steps.publicar.outputs.page_url }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Recuperar o histórico
+        env:
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$ODDS_API_KEY" || { echo "::error::Falta o segredo ODDS_API_KEY"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/e"
+          # se esta consulta falhar, o trabalho para: nunca recomeça do zero por engano
+          lista=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.tag_name=="dados") | .assets[] | select(.state=="uploaded") | .name')
+          ultimo=$(printf '%s\n' "$lista" | grep '^estado-' | sort | tail -1 || true)
+          if [ -n "$ultimo" ]; then
+            gh release download dados --pattern "$ultimo" --dir "$RUNNER_TEMP/e"
+            python estado.py abrir "$RUNNER_TEMP/e/$ultimo"
+          else
+            echo "Primeira vez: usando a semente"
+            git fetch --depth 1 origin semente
+            git show FETCH_HEAD:estado.bin > "$RUNNER_TEMP/e/semente.bin"
+            python estado.py abrir "$RUNNER_TEMP/e/semente.bin"
+          fi
+      - name: Atualizar e montar a página
+        env:
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+        run: |
+          set -euo pipefail
+          python atualizar.py
+          python publicar.py
+      - name: Guardar o histórico
+        env:
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+        run: |
+          set -euo pipefail
+          nome="estado-$(printf %08d "$GITHUB_RUN_NUMBER").bin"
+          python estado.py guardar "$RUNNER_TEMP/$nome"
+          gh release view dados >/dev/null 2>&1 || gh release create dados --title "Histórico cifrado" --notes "Usado pela atualização automática." --latest=false
+          gh release upload dados "$RUNNER_TEMP/$nome" --clobber
+          # ficam as 3 cópias mais novas
+          gh release view dados --json assets --jq '.assets[].name' | grep '^estado-' | sort | head -n -3 | while read -r velho; do gh release delete-asset dados "$velho" --yes; done
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: publicar
+        uses: actions/deploy-pages@v5

@@ -1,0 +1,8 @@
+# tudo fica de fora, menos o que está liberado aqui
+/*
+!/.gitignore
+!/.github/
+!/*.py
+!/modelo_painel.html
+!/noticias.json
+!/LEIA-ME.md

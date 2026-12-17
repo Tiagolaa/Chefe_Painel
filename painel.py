@@ -248,7 +248,9 @@ def mercado_jogo(db, j):
 FAMILIA = {k: "resultado" for k in ("casa", "empate", "fora", "casa_empate", "fora_empate", "vence_um", "ce15", "fe15")} \
     | {k: "gols" for k in ("mais15", "mais25", "menos25", "menos35", "ambos", "nao_ambos")} \
     | {k: "gols do time" for k in ("casa_marca", "fora_marca", "casa_2", "fora_2")}
-COPAS = {"por.taca.portugal", "usa.open", "usa.usl.l1.cup", "nor.1.promotion.relegation"}
+# nas copas e nos estaduais há times de divisões diferentes: sem odd, o palpite é fraco
+COPAS = {"bra.copa_do_brazil", "bra.copa_do_nordeste", "bra.camp.paulista", "bra.camp.carioca", "bra.camp.mineiro", "bra.camp.gaucho",
+         "por.taca.portugal", "usa.open", "usa.usl.l1.cup", "nor.1.promotion.relegation"}
 
 
 def desfalques_fut(db, time_id, nome):
@@ -291,6 +293,16 @@ def jogo_antigo(x, t):
     adv = "fora" if em_casa else "casa"
     g = (x["pc"], x["pf"]) if em_casa else (x["pf"], x["pc"])
     return {"d": x["data_utc"][:10], "lc": x["liga"], "adv": x[adv], "tm": (x["liga"], x[adv + "_id"]), "c": int(em_casa), "g": g}
+
+
+def numeros_da_liga(db, liga):
+    """Médias dos últimos 12 meses; com menos de 30 jogos não mostra."""
+    g = db.execute("SELECT pc, pf FROM jogos WHERE liga=? AND pc IS NOT NULL AND fase!='preseason' AND data_utc>=date('now','-365 days')", (liga,)).fetchall()
+    if len(g) < 30:
+        return None
+    m = lambda f: round(sum(f(*x) for x in g) / len(g), 4)
+    return {"n": len(g), "gols": m(lambda c, f: c + f), "m25": m(lambda c, f: c + f > 2), "amb": m(lambda c, f: c > 0 and f > 0),
+            "casa": m(lambda c, f: c > f), "emp": m(lambda c, f: c == f)}
 
 
 def ultimos(db, j, n=5):
@@ -442,7 +454,7 @@ def jogo_fut(db, e, calib, j, fd_fut):
         tx.append("Um dos times tem poucos jogos no banco, então a leitura aqui se apoia mais no mercado" + ("." if med else ", que também não tem odds. Trate como palpite fraco."))
     if not med and j["liga"] in COPAS:
         tx.append("Sem odds e com times de divisões diferentes, estas chances são fracas: o histórico não mede a distância entre as divisões.")
-    if j["liga"] in ("por.taca.portugal", "usa.open") or (j["liga"] == "usa.1" and j["fase"] != "regular-season"):
+    if j["liga"] in ("por.taca.portugal", "usa.open", "bra.copa_do_brazil") or (j["liga"] == "usa.1" and j["fase"] != "regular-season"):
         tx.append("Jogo eliminatório: as chances valem para os 90 minutos, sem prorrogação nem pênaltis.")
     mais, menos = mais_e_menos(sel, 10, 5)
     gols = gols_do_mercado(r, mt, sum(lam)) if med else lam
@@ -558,6 +570,8 @@ def main():
     r = db.execute("SELECT COUNT(*), MAX(CASE WHEN pc IS NOT NULL THEN data_utc END), MIN(CASE WHEN estado='pre' AND data_utc>? THEN data_utc END)"
                    " FROM jogos WHERE liga='nba' AND fase!='preseason'", (agora(),)).fetchone()
     ult = {"NBA": {"n": r[0], "ultimo": r[1], "proximo": r[2]}} | ult
+    for liga, nome in [("nba", "NBA"), *LIGAS_ESPN.items()]:
+        ult[nome]["st"] = numeros_da_liga(db, liga)
     pool = montar_pool(jogos)
     mult = melhores(pool)
     for j in jogos:
@@ -598,7 +612,8 @@ def main():
         for l in j["linhas"]:
             l["foto"] = ok(f"a{l.pop('atleta')}.png") if "atleta" in l else l.get("foto")
     for liga, nome in [("nba", "NBA"), *LIGAS_ESPN.items()]:
-        ult[nome]["logo"] = ok(f"l_{liga}.png")
+        generica = "default-team" in imagens.enderecos().get(f"l_{liga}.png", "")     # escudo cinzento da fonte: melhor a bandeira
+        ult[nome]["logo"] = None if generica else ok(f"l_{liga}.png")
     dados = {"gerado": agora(), "nl": {"nba": "NBA", **LIGAS_ESPN}, "jogos": jogos, "multiplas": mult, "opcoes": opcoes_banca(pool), "ligas": ult,
              "revisao": rev, "resultados": revisao.resultados(db), "api": odds_api.situacao(db),
              "acerto": {k: {x: v.get(x) for x in ("n_teste", "perda_modelo", "perda_mercado", "perda_final", "faixas")} for k, v in calib.items()}}

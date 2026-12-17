@@ -48,9 +48,18 @@ LIGAS_ESPN = {
     "ned.1": "Holanda - Eredivisie",
     "bel.1": "Bélgica - Pro League",
     "sco.1": "Escócia - Premiership",
+    "bra.1": "Brasil - Série A",
+    "bra.2": "Brasil - Série B",
+    "bra.3": "Brasil - Série C",
+    "bra.copa_do_brazil": "Brasil - Copa do Brasil",
+    "bra.copa_do_nordeste": "Brasil - Copa do Nordeste",
+    "bra.camp.paulista": "Brasil - Paulista",
+    "bra.camp.carioca": "Brasil - Carioca",
+    "bra.camp.mineiro": "Brasil - Mineiro",
+    "bra.camp.gaucho": "Brasil - Gaúcho",
 }
 # football-data.co.uk: média de várias casas. (arquivo, liga do banco)
-FD_NOVAS = {"NOR": "nor.1", "SWE": "swe.1", "DNK": "den.1", "FIN": "fin.1", "ROU": "rou.1", "USA": "usa.1", "AUT": "aut.1"}
+FD_NOVAS = {"NOR": "nor.1", "SWE": "swe.1", "DNK": "den.1", "FIN": "fin.1", "ROU": "rou.1", "USA": "usa.1", "AUT": "aut.1", "BRA": "bra.1"}
 FD_PRINCIPAIS = {"P1": "por.1", "G1": "gre.1", "T1": "tur.1",
                  "F2": "fra.2", "E3": "eng.4", "I2": "ita.2", "SP2": "esp.2",
                  "E1": "eng.2", "E2": "eng.3", "D2": "ger.2", "N1": "ned.1", "B1": "bel.1", "SC0": "sco.1"}
@@ -379,7 +388,7 @@ def coletar_futebol(db):
     futuros = [l for r in ler_csv("fixtures.csv") if r.get("Div") in FD_PRINCIPAIS
                and (l := linha_fd(r, FD_PRINCIPAIS[r["Div"]], None, 1))]
     paises = {"Norway": "nor.1", "Sweden": "swe.1", "Denmark": "den.1", "Finland": "fin.1", "Romania": "rou.1", "USA": "usa.1",
-              "Austria": "aut.1"}
+              "Austria": "aut.1", "Brazil": "bra.1"}
     futuros += [l for r in ler_csv("new_league_fixtures.csv") if r.get("Country") in paises
                 and (l := linha_fd(r, paises[r["Country"]], None, 1))]
     marca = f"VALUES({','.join('?' * 21)})"

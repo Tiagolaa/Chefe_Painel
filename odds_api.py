@@ -26,6 +26,7 @@ LIGAS = {
     "eng.4": "soccer_england_league2", "ita.2": "soccer_italy_serie_b", "esp.2": "soccer_spain_segunda_division",
     "eng.2": "soccer_efl_champ", "eng.3": "soccer_england_league1", "ger.2": "soccer_germany_bundesliga2",
     "ned.1": "soccer_netherlands_eredivisie", "bel.1": "soccer_belgium_first_div", "sco.1": "soccer_spl",
+    "bra.1": "soccer_brazil_campeonato", "bra.2": "soccer_brazil_serie_b",
 }
 CUSTO = 2             # resultado + total de gols, uma região
 POR_DIA = 16          # 500 créditos por mês
